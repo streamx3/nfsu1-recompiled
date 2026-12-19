@@ -4,6 +4,7 @@
 // Include once, from guest_runtime.cpp.
 #pragma once
 #include "runtime_log.h"
+#include "host_platform.h"
 #include <atomic>
 #include <cerrno>
 #include <csignal>
@@ -14,8 +15,11 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <string>
-#include <sys/uio.h>
+#if defined(__APPLE__)
+#include <sys/ucontext.h>  // <ucontext.h> is the deprecated user-context API on macOS
+#else
 #include <ucontext.h>
+#endif
 #include <unistd.h>
 
 class CrashReport {
@@ -87,10 +91,7 @@ private:
     }
 
     // Reads this process's memory without faulting on a bad address.
-    static bool peek(uintptr_t address,void* target,size_t bytes){
-        iovec local{target,bytes},remote{reinterpret_cast<void*>(address),bytes};
-        return process_vm_readv(getpid(),&local,1,&remote,1,0)==ssize_t(bytes);
-    }
+    static bool peek(uintptr_t address,void* target,size_t bytes){return hostReadMemory(address,target,bytes);}
 
     // The line layout of game_log.h. No localtime here: it takes a lock.
     void emit(int file,const char* text)const{
@@ -113,7 +114,7 @@ private:
             if(fault>=base_&&fault-base_<size_)std::snprintf(where,sizeof where," at guest %08x",unsigned(fault-base_));
             else std::snprintf(where,sizeof where," at host %llx",static_cast<unsigned long long>(fault));
         }
-        std::snprintf(line,sizeof line,"Guest crash: %s%s func=%08x tid=%d",name,where,*registers_.func,int(gettid()));emit(file,line);
+        std::snprintf(line,sizeof line,"Guest crash: %s%s func=%08x tid=%d",name,where,*registers_.func,hostThreadId());emit(file,line);
         std::snprintf(line,sizeof line,"Guest registers: eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x esp=%08x",*registers_.eax,*registers_.ebx,
             *registers_.ecx,*registers_.edx,*registers_.esi,*registers_.edi,*registers_.ebp,*registers_.esp);emit(file,line);
         uint32_t stack[12];
@@ -123,9 +124,18 @@ private:
             emit(file,line);
         }
         uintptr_t frames[20];unsigned count=0;
-        auto* machine=&static_cast<ucontext_t*>(context)->uc_mcontext;
 #if defined(__aarch64__)
-        frames[count++]=machine->pc;uintptr_t frame=machine->regs[29],link=machine->regs[30];
+#if defined(__APPLE__)
+        // Darwin: uc_mcontext points to the thread state; the accessors also strip
+        // pointer authentication on arm64e.
+        const auto& state=static_cast<ucontext_t*>(context)->uc_mcontext->__ss;
+        uintptr_t pc=uintptr_t(__darwin_arm_thread_state64_get_pc(state));
+        uintptr_t frame=uintptr_t(__darwin_arm_thread_state64_get_fp(state)),link=uintptr_t(__darwin_arm_thread_state64_get_lr(state));
+#else
+        auto* machine=&static_cast<ucontext_t*>(context)->uc_mcontext;
+        uintptr_t pc=machine->pc,frame=machine->regs[29],link=machine->regs[30];
+#endif
+        frames[count++]=pc;
         uintptr_t record[2];bool first=true;
         while(count<20&&frame&&!(frame&7)&&peek(frame,record,sizeof record)){
             if(first&&record[1]!=link&&link)frames[count++]=link-4;
@@ -134,6 +144,7 @@ private:
             frame=record[0];
         }
 #elif defined(__arm__)
+        auto* machine=&static_cast<ucontext_t*>(context)->uc_mcontext;
         frames[count++]=machine->arm_pc;frames[count++]=(machine->arm_lr&~uintptr_t(1))-2;
 #endif
         // Offsets in our library, for symbolizing; other libraries show as "-".

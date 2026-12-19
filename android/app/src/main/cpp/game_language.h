@@ -13,7 +13,7 @@
 #include <set>
 #include <string>
 #include <vector>
-#include <sys/syscall.h>
+#include "host_platform.h"
 #include <unistd.h>
 
 inline std::string languageLower(std::string text){
@@ -70,7 +70,7 @@ inline bool isLocaleFile(const std::filesystem::path& path){
     return languageLower(path.parent_path().filename().string())=="memcard"&&name.rfind("locale_",0)==0&&name.size()>4&&name.compare(name.size()-4,4,".loc")==0;
 }
 inline int openEmptyLocale(){
-    int file=int(syscall(__NR_memfd_create,"locale.loc",1u /* MFD_CLOEXEC */));if(file<0)return -1;
+    int file=hostAnonymousFile("locale.loc");if(file<0)return -1;
     auto data=emptyLocale();
     if(::write(file,data.data(),data.size())!=ssize_t(data.size())||::lseek(file,0,SEEK_SET)!=0){::close(file);return -1;}
     return file;

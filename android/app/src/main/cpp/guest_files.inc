@@ -76,8 +76,8 @@ void readFile(){
     // Reading past the end, which the games do all the time, is not logged.
     struct stat status{};
     if(total<arg(2)&&!fstat(file->second,&status)&&start>=0&&total<uint64_t(status.st_size>start?status.st_size-start:0)){static unsigned logged=0;
-        if(++logged<=24){char link[64],name[512]={};std::snprintf(link,sizeof link,"/proc/self/fd/%d",file->second);
-            ssize_t length=::readlink(link,name,sizeof name-1);const char* base=length>0?std::strrchr(name,'/'):nullptr;
+        if(++logged<=24){char name[512]={};
+            const char* base=hostDescriptorPath(file->second,name,sizeof name)?std::strrchr(name,'/'):nullptr;
             NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU1","Guest ReadFile short: %s wanted %u at %lld, got %u, file size %lld",
                 base?base+1:"?",unsigned(arg(2)),(long long)start,unsigned(total),(long long)status.st_size);}}
     crashReport.read(arg(0),static_cast<long long>(start),arg(2),total);
@@ -211,7 +211,7 @@ void fileTime(){
     if(file==fileHandles.end()){lastError=6;ret(0,4);return;}
     if(fstat(file->second,&status)){lastError=fileError();ret(0,4);return;}
     auto ticks=[](const timespec& time){return uint64_t(guestFileSeconds(time.tv_sec))*10000000ull+uint64_t(time.tv_nsec)/100u+116444736000000000ull;};
-    uint64_t values[3]={ticks(status.st_mtim),ticks(status.st_atim),ticks(status.st_mtim)};  // no creation time: use the last write
+    uint64_t values[3]={ticks(hostWriteTime(status)),ticks(hostAccessTime(status)),ticks(hostWriteTime(status))};  // no creation time: use the last write
     for(unsigned i=0;i<3;++i)if(arg(1+i))std::memcpy(ptr(arg(1+i),8),&values[i],8);
     lastError=0;ret(1,4);
 }

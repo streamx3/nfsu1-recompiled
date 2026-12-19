@@ -108,10 +108,15 @@ uint16_t checksum(const uint8_t* data,size_t length){
 // ICMP message alone; Windows raw sockets return the IPv4 header too. Restore the
 // guest's identifier and prepend a header so the guest parses the reply as on PC.
 std::vector<uint8_t> icmpPacket(const Socket& socket,std::vector<uint8_t> message,const sockaddr_in& peer){
-    if(message.size()>=8&&(message[0]==0||message[0]==8)){
-        message[4]=uint8_t(socket.icmpId>>8);message[5]=uint8_t(socket.icmpId);
-        message[2]=message[3]=0;uint16_t sum=checksum(message.data(),message.size());message[2]=uint8_t(sum>>8);message[3]=uint8_t(sum);
-    }
+    auto restoreId=[&](size_t at){
+        if(message.size()<at+8||(message[at]!=0&&message[at]!=8))return;
+        message[at+4]=uint8_t(socket.icmpId>>8);message[at+5]=uint8_t(socket.icmpId);
+        message[at+2]=message[at+3]=0;uint16_t sum=checksum(message.data()+at,message.size()-at);message[at+2]=uint8_t(sum>>8);message[at+3]=uint8_t(sum);
+    };
+    // macOS ping sockets return the IPv4 header already (an ICMP type never has 4 in
+    // its high nibble); only the identifier needs restoring there.
+    if(!message.empty()&&message[0]>>4==4){restoreId(size_t(message[0]&15)*4);return message;}
+    restoreId(0);
     std::vector<uint8_t> packet(20+message.size());
     uint16_t total=uint16_t(packet.size());
     packet[0]=0x45;packet[2]=uint8_t(total>>8);packet[3]=uint8_t(total);packet[8]=64;packet[9]=1;
@@ -191,7 +196,7 @@ void wsaSetLastError(){lastError=arg(0);ret(0,1);}
 void socketCreate(){
     uint32_t family=arg(0),type=arg(1),protocol=arg(2);
     if(family==AF_INET&&type==3&&protocol==1){  // SOCK_RAW + IPPROTO_ICMP: ping
-        int fd=::socket(AF_INET,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,IPPROTO_ICMP);
+        int fd=hostSocket(AF_INET,SOCK_DGRAM,IPPROTO_ICMP);
         if(fd<0){
             NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU1","Winsock: ping ICMP no permitido por Android: %s",std::strerror(errno));
             lastError=10013;ret(net::invalidSocket,3);return;  // WSAEACCES, as for a non-admin raw socket on Windows
@@ -204,7 +209,7 @@ void socketCreate(){
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU1","Winsock: socket(af=%u,type=%u,protocol=%u) no soportado desde %08x",family,type,protocol,read32(g_esp));
     if(family!=AF_INET){lastError=net::wsaEafnosupport;ret(net::invalidSocket,3);return;}
     if(type!=SOCK_STREAM&&type!=SOCK_DGRAM){lastError=10044;ret(net::invalidSocket,3);return;}  // WSAESOCKTNOSUPPORT
-    int fd=::socket(AF_INET,int(type)|SOCK_NONBLOCK|SOCK_CLOEXEC,int(protocol));
+    int fd=hostSocket(AF_INET,int(type),int(protocol));
     if(fd<0){
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU1","Winsock: socket(af=%u,type=%u,protocol=%u) fallo: %s",family,type,protocol,std::strerror(errno));
         lastError=net::wsaError(errno);ret(net::invalidSocket,3);return;
@@ -236,7 +241,7 @@ void socketAccept(){
     uint32_t handle=arg(0),address=arg(1),lengthPointer=arg(2);
     auto* socket=net::find(handle);if(!socket){lastError=net::wsaEnotsock;ret(net::invalidSocket,3);return;}
     sockaddr_storage peer{};socklen_t length=sizeof peer;
-    int fd=int(net::blocking(*socket,POLLIN,0,[&](int listener){length=sizeof peer;return ssize_t(::accept4(listener,reinterpret_cast<sockaddr*>(&peer),&length,SOCK_NONBLOCK|SOCK_CLOEXEC));}));
+    int fd=int(net::blocking(*socket,POLLIN,0,[&](int listener){length=sizeof peer;return ssize_t(hostAccept(listener,reinterpret_cast<sockaddr*>(&peer),&length));}));
     if(fd<0){lastError=net::wsaError(errno);ret(net::invalidSocket,3);return;}
     if(!net::storeAddress(address,lengthPointer,peer,std::min<socklen_t>(length,16))){::close(fd);lastError=net::wsaEfault;ret(net::invalidSocket,3);return;}
     bool inherit=net::find(handle)?net::find(handle)->guestNonBlocking:false;
@@ -509,7 +514,7 @@ void wsaIoctl(){
         sockaddr_storage target;socklen_t length=net::guestAddress(arg(2),arg(3),target);
         if(!length||target.ss_family!=AF_INET){ret(net::fail(net::wsaEfault),9);return;}
         if(reinterpret_cast<sockaddr_in*>(&target)->sin_port==0)reinterpret_cast<sockaddr_in*>(&target)->sin_port=htons(9);
-        int probe=::socket(AF_INET,SOCK_DGRAM|SOCK_CLOEXEC,0);
+        int probe=hostSocket(AF_INET,SOCK_DGRAM,0,false);
         if(probe<0){ret(net::failErrno(),9);return;}
         sockaddr_in local{};socklen_t localLength=sizeof local;
         bool ok=::connect(probe,reinterpret_cast<sockaddr*>(&target),length)==0&&::getsockname(probe,reinterpret_cast<sockaddr*>(&local),&localLength)==0;

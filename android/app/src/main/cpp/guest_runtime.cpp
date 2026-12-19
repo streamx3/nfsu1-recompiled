@@ -38,6 +38,19 @@
 #include <sys/stat.h>
 #include <cerrno>
 #include <deque>
+// The guest_*.inc files are included inside an anonymous namespace below. Their
+// system headers must be seen here first, at global scope: bionic's headers already
+// pulled these in, macOS's do not.
+#include "host_platform.h"
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #ifdef __ANDROID__
 #include <aaudio/AAudio.h>
 #endif
@@ -805,10 +818,14 @@ void setGuestPaused(bool paused) {
     // paused: in the background the last mixed sound repeated until the app
     // closed. Pause the output with the guest and restart it on resume.
     bool previous=guestPaused.exchange(paused);
+#ifdef __ANDROID__
     if(previous!=paused&&soundStream){
         aaudio_result_t status=paused?AAudioStream_requestPause(soundStream):AAudioStream_requestStart(soundStream);
         if(status!=AAUDIO_OK)NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFS","Audio %s failed: %d",paused?"pause":"resume",int(status));
     }
+#else
+    (void)previous;  // hosts without AAudio pause their own output
+#endif
 }
 bool guestDrivingControls() {return inputDrivingMode.load();}
 std::mutex guestNoticeMutex;std::string guestNotice;

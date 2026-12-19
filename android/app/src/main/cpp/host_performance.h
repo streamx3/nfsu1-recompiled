@@ -6,13 +6,28 @@
 // frame thread tells the system its frame times (ADPF, Android 12+).
 #pragma once
 #include "runtime_log.h"
+#include "host_platform.h"
 #include <dlfcn.h>
 #include <sched.h>
 #include <unistd.h>
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
+#if defined(__APPLE__)
+// macOS has no CPU affinity. Apple Silicon places threads by quality-of-service
+// class: user-interactive threads go to the performance cores first. Guest threads
+// take turns under the machine lock, so each of them asks for that class.
+inline void stayOnPerformanceCores(bool mainThread=false){
+    static bool logged=false;
+    int status=pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0);
+    if(status)NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU1","Guest thread QoS refused: %d",status);
+    else if(mainThread&&!logged){logged=true;NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU1","Guest threads at user-interactive QoS");}
+}
+#else
 inline long readCpuValue(unsigned cpu,const char* file){
     char path[96];std::snprintf(path,sizeof path,"/sys/devices/system/cpu/cpu%u/%s",cpu,file);
     long value=-1;
@@ -57,6 +72,7 @@ inline void stayOnPerformanceCores(bool mainThread=false){
     if(pin&&sched_setaffinity(0,sizeof set,&set))
         NFS_RUNTIME_LOG(ANDROID_LOG_WARN,"NFSU1","Guest thread affinity refused: errno %d",errno);
 }
+#endif
 
 // APerformanceHint is API 33 in the NDK headers' sense; this APK starts at API 29.
 class FrameWorkHint {
@@ -73,7 +89,7 @@ public:
             auto getManager=library?reinterpret_cast<Manager*(*)()>(dlsym(library,"APerformanceHint_getManager")):nullptr;
             auto create=library?reinterpret_cast<Session*(*)(Manager*,const int32_t*,size_t,int64_t)>(dlsym(library,"APerformanceHint_createSession")):nullptr;
             report_=library?reinterpret_cast<int(*)(Session*,int64_t)>(dlsym(library,"APerformanceHint_reportActualWorkDuration")):nullptr;
-            int32_t self=gettid();
+            int32_t self=hostThreadId();
             Manager* manager=getManager?getManager():nullptr;
             if(manager&&create&&report_)session_=create(manager,&self,1,targetNanoseconds);
             NFS_RUNTIME_LOG(ANDROID_LOG_INFO,"NFSU1","ADPF frame hints: %s",session_?"on":"not available");

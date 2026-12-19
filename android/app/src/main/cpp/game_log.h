@@ -38,7 +38,11 @@ extern "C" int nfsRuntimeLog(int priority,const char* tag,const char* format,...
     char text[4096];
     va_list arguments; va_start(arguments,format);
     int length=std::vsnprintf(text,sizeof text,format,arguments); va_end(arguments);
+#ifdef __ANDROID__
     __android_log_write(priority,tag,text);
+#else
+    std::fprintf(stderr,"[%s] %s\n",tag,text);  // as runtimeLog in runtime_log.h
+#endif
     static std::mutex mutex; static FILE* file=nullptr; static bool opened=false; static long written=0; static std::string path;
     std::lock_guard<std::mutex> lock(mutex);
     if (!opened) { opened=true; file=openGameLog(path); }
